@@ -1,0 +1,98 @@
+name: stream-forge
+
+x-app: &app
+  build: .
+  image: stream-forge:local
+  init: true
+  environment:
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    KAFKA_TOPIC: purchases
+    POSTGRES_DSN: postgresql://streamforge:local-demo@postgres:5432/streamforge
+    LAKE_PATH: ${LAKE_PATH:-file:///data/lake}
+    CHECKPOINT_ROOT: ${CHECKPOINT_ROOT:-file:///data/checkpoints}
+    PYSPARK_SUBMIT_ARGS: "--master local[2] --conf spark.ui.enabled=false pyspark-shell"
+    AWS_REGION: ${AWS_REGION:-us-east-1}
+    AWS_ACCESS_KEY_ID:
+    AWS_SECRET_ACCESS_KEY:
+    AWS_SESSION_TOKEN:
+    S3_ENDPOINT:
+  volumes:
+    - pipeline-data:/data
+
+services:
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      CLUSTER_ID: wjQXLuc6TY2ERm9-CgiAvg
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+  topic:
+    image: apache/kafka:3.9.1
+    depends_on:
+      kafka: {condition: service_healthy}
+    entrypoint: ["/opt/kafka/bin/kafka-topics.sh"]
+    command: ["--bootstrap-server", "kafka:9092", "--create", "--if-not-exists", "--topic", "purchases", "--partitions", "2", "--replication-factor", "1", "--config", "message.timestamp.type=LogAppendTime"]
+  postgres:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_USER: streamforge
+      POSTGRES_PASSWORD: local-demo
+      POSTGRES_DB: streamforge
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "streamforge", "-d", "streamforge"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+  ingest:
+    <<: *app
+    depends_on:
+      topic: {condition: service_completed_successfully}
+    restart: on-failure
+    command: ["python", "-m", "app.pipeline", "ingest"]
+  project:
+    <<: *app
+    depends_on:
+      postgres: {condition: service_healthy}
+      ingest: {condition: service_started}
+    restart: on-failure
+    command: ["python", "-m", "app.pipeline", "project"]
+  producer:
+    <<: *app
+    profiles: ["tools"]
+    depends_on:
+      topic: {condition: service_completed_successfully}
+    command: ["python", "-m", "app.producer"]
+  test:
+    <<: *app
+    profiles: ["tools"]
+    depends_on:
+      topic: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+    command: ["python", "-m", "unittest", "-v", "tests.test_contract", "tests.test_recovery"]
+
+volumes:
+  pipeline-data:
+  kafka-data:
+  postgres-data:
