@@ -2,11 +2,11 @@
 
 from pyspark.sql import DataFrame, functions as F
 
-# The day is a Parquet partition column. The projector only needs file columns.
+# Include the partition column so the schema also works before the first day exists.
 LAKE_SCHEMA = """
     record_kind STRING, reason STRING, raw_payload STRING, event_id STRING,
     customer_id STRING, event_time TIMESTAMP, amount_cents BIGINT, currency STRING,
-    topic STRING, partition INT, offset BIGINT, broker_time TIMESTAMP
+    topic STRING, partition INT, offset BIGINT, broker_time TIMESTAMP, event_date DATE
 """
 ID_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{0,63}$"
 TIME_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"

@@ -49,9 +49,16 @@ class RecoveryTest(unittest.TestCase):
                     ).fetchall()
 
             fixtures = sample_messages(prefix)
-            publish(fixtures, brokers, prefix)
-            drain("ingest")
-            drain("project")
+            # Match a fresh deployment: the projector attaches before any day partitions exist.
+            manifest = spark._jvm.org.apache.hadoop.fs.Path(lake + "/_spark_metadata")
+            manifest.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration()).mkdirs(manifest)
+            projector = start_query(spark, "project")
+            try:
+                publish(fixtures, brokers, prefix)
+                drain("ingest")
+                projector.processAllAvailable()
+            finally:
+                projector.stop()
             self.assertEqual(purchases(), [(prefix + "-001", 1299), (prefix + "-002", 450)])
 
             # A fresh query with the same checkpoint must remember prior event IDs.
